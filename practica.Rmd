@@ -1,0 +1,117 @@
+---
+title: "PLN - Práctica global: sylly.es frente a silabeador"
+author: "Nombre Apellidos"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+invisible(Sys.setlocale("LC_CTYPE", "C.UTF-8"))
+```
+
+## 1. Instalación
+
+```{r instalacion, results='hide'}
+lib <- Sys.getenv("R_LIBS_USER")
+dir.create(lib, recursive = TRUE, showWarnings = FALSE)
+.libPaths(c(lib, .libPaths()))
+cran <- "https://cloud.r-project.org"
+for (p in c("sylly", "reticulate", "knitr"))
+  if (!requireNamespace(p, quietly = TRUE)) install.packages(p, repos = cran)
+if (!requireNamespace("sylly.es", quietly = TRUE)) {
+  try(install.packages("sylly.es",
+                       repos = "https://undocumeantit.github.io/repos/l10n"))
+}
+if (!requireNamespace("sylly.es", quietly = TRUE)) {  # alternativa: GitHub
+  f <- tempfile(fileext = ".tar.gz")
+  download.file("https://github.com/unDocUMeantIt/sylly.es/archive/refs/heads/master.tar.gz",
+                f, mode = "wb")
+  install.packages(f, repos = NULL, type = "source")
+}
+
+# LaTeX para generar el PDF (solo si no está instalado)
+if (!nzchar(Sys.which("pdflatex"))) {
+  if (!requireNamespace("tinytex", quietly = TRUE)) install.packages("tinytex", repos = cran)
+  if (!tinytex::is_tinytex()) tinytex::install_tinytex()
+}
+
+library(reticulate)
+venv <- path.expand("~/.venv-silabeador")
+if (!dir.exists(venv)) virtualenv_create(venv)
+use_virtualenv(venv, required = TRUE)
+if (!py_module_available("silabeador"))
+  virtualenv_install(venv, "silabeador==1.2.4.post1")
+silabeador <- import("silabeador")
+library(sylly.es)
+```
+
+## 2. Funciones
+
+`sylly` usa por defecto `min.length = 4` (no divide palabras cortas); se baja a 1
+para que la comparación sea justa.
+
+```{r funciones}
+con_sylly <- function(w) {   # por bloques: mucho más rápido en listas grandes
+  bloques <- split(w, ceiling(seq_along(w) / 5000))
+  unlist(lapply(bloques, function(b)
+    hyphen(b, hyph.pattern = "es", min.length = 1, quiet = TRUE,
+           cache = FALSE)@hyphen$word), use.names = FALSE)
+}
+# El bucle se hace dentro de Python para evitar 100.000 llamadas desde R
+py_run_string("
+import silabeador
+def silabear(palabras, exc):
+    res = []
+    for p in palabras:
+        try:
+            res.append('-'.join(silabeador.syllabify(p, exceptions=exc)))
+        except Exception:
+            res.append('ERROR')  # algunas palabras hacen fallar la librería
+    return res
+")
+con_silabeador <- function(w, exc = TRUE) unlist(py$silabear(as.list(w), exc))
+norm <- function(x) tolower(trimws(enc2utf8(x)))
+acc  <- function(pred, gold) round(100 * mean(norm(pred) == norm(gold)), 2)
+```
+
+## 3. Prueba 1: palabras difíciles
+
+```{r dificiles}
+d <- read.csv("datos/palabras_dificiles.csv", encoding = "UTF-8")
+d$sylly       <- con_sylly(d$palabra)
+d$silabeador  <- con_silabeador(d$palabra)
+d$sin_excep   <- con_silabeador(d$palabra, FALSE)
+knitr::kable(d[, c("palabra", "esperado", "sylly", "silabeador", "sin_excep")])
+
+res1 <- sapply(d[, c("sylly", "silabeador", "sin_excep")], acc, gold = d$esperado)
+knitr::kable(data.frame(accuracy = res1))
+```
+
+## 4. Prueba 2: corpus EDFU
+
+```{r edfu}
+l <- readLines("datos/edfu.csv", encoding = "UTF-8")[-1]
+l <- gsub('"', "", l[nzchar(l)])
+partes <- strsplit(l, ",")
+e <- data.frame(palabra  = trimws(sapply(partes, `[`, 1)),
+                esperado = trimws(sapply(partes, `[`, 2)))
+nrow(e)
+
+e$sylly      <- con_sylly(e$palabra)
+e$silabeador <- con_silabeador(e$palabra)
+e$sin_excep  <- con_silabeador(e$palabra, FALSE)
+
+res2 <- sapply(e[, c("sylly", "silabeador", "sin_excep")], acc, gold = e$esperado)
+knitr::kable(data.frame(accuracy = res2))
+
+# palabras en las que silabeador lanza una excepción
+sum(e$silabeador == "ERROR"); sum(e$sin_excep == "ERROR")
+```
+
+Ejemplos de fallos de silabeador sin excepciones:
+
+```{r fallos}
+f <- e[norm(e$sin_excep) != norm(e$esperado), ]
+nrow(f)
+knitr::kable(head(f[, c("palabra", "esperado", "sin_excep")], 15))
+```
