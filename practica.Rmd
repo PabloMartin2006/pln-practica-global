@@ -1,6 +1,6 @@
 ---
-title: "PLN - Práctica global: sylly.es frente a silabeador"
-author: "Nombre Apellidos"
+title: "PLN Práctica global"
+author: "Pablo Martín Padrón"
 output: pdf_document
 ---
 
